@@ -430,6 +430,43 @@
       will-change: width;
     }
 
+    .sensitivity-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .sens-label {
+      font-size: 11px;
+      color: var(--text-dim);
+      letter-spacing: 0.06em;
+      flex-shrink: 0;
+    }
+    .sens-value {
+      font-size: 11px;
+      color: var(--text-dim);
+      min-width: 12px;
+      text-align: right;
+      flex-shrink: 0;
+    }
+    #sens-slider {
+      flex: 1;
+      -webkit-appearance: none;
+      appearance: none;
+      height: 3px;
+      background: rgba(255,255,255,0.1);
+      border-radius: 2px;
+      outline: none;
+    }
+    #sens-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--accent-teal);
+      cursor: pointer;
+    }
+
     .status-line {
       display: flex;
       justify-content: space-between;
@@ -552,7 +589,7 @@
     <p class="intro-subtitle">Piano Play-Along</p>
 
     <p class="intro-description">
-      Place your iPhone <strong>near your Roland FP-10</strong> and follow along — the app will listen through the microphone and guide you note by note.
+      Place your iPhone <strong>near your Roland FP-30</strong> and follow along — the app listens through the microphone and guides you note by note.
     </p>
 
     <button class="start-btn" id="start-btn">START PLAYING</button>
@@ -602,6 +639,12 @@
         <div class="mic-level-bar">
           <div class="mic-level-fill" id="mic-fill"></div>
         </div>
+        <span id="mic-db" style="font-size:11px;color:var(--text-dim);min-width:28px;text-align:right;"></span>
+      </div>
+      <div class="sensitivity-row">
+        <span class="sens-label">Sensitivity</span>
+        <input type="range" id="sens-slider" min="1" max="10" value="6" step="1">
+        <span class="sens-value" id="sens-value">6</span>
       </div>
       <div class="status-line">
         <span id="detected-note">Listening…</span>
@@ -647,10 +690,10 @@
 
     const BPM = 133;
     const BEAT_MS = 60000 / BPM;          // ~451 ms per quarter note
-    const SILENCE_THRESHOLD = 0.012;
-    const STABLE_FRAMES = 3;              // frames a note must be held
-    const NOTE_COOLDOWN_MS = 420;         // ms before accepting another note
-    const ANALYSIS_BUFFER = 2048;
+    const SILENCE_THRESHOLD = 0.004;      // low: piano attacks can be soft
+    const STABLE_FRAMES = 4;              // frames a note must be held at ~60fps
+    const NOTE_COOLDOWN_MS = 350;         // ms before accepting another note
+    const ANALYSIS_BUFFER = 4096;         // must match analyser fftSize
     const TOLERANCE_SEMITONES = 1;        // ±1 semitone accepted
 
     // Helper: convert MIDI note number → frequency (A4=440)
@@ -718,55 +761,75 @@
     ═══════════════════════════════════════════════════════════════════════ */
 
     function detectPitch(buf, sampleRate) {
-      const n = buf.length;
+      const N = buf.length;
 
       // RMS — bail if too quiet
       let sum = 0;
-      for (let i = 0; i < n; i++) sum += buf[i] * buf[i];
-      const rms = Math.sqrt(sum / n);
-      if (rms < SILENCE_THRESHOLD) return { freq: null, rms };
+      for (let i = 0; i < N; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / N);
+      if (rms < silenceThreshold) return { freq: null, rms };
 
-      // Find first positive zero crossing to avoid octave errors
-      let start = 0;
-      while (start < n && buf[start] > 0) start++;
-      while (start < n && buf[start] <= 0) start++;
+      // Search range: piano notes D4 (293Hz) to B5 (988Hz) → lag range
+      // lag = sampleRate / freq → high freq = small lag, low freq = large lag
+      const lagMin = Math.floor(sampleRate / 1100);  // above B5
+      const lagMax = Math.ceil(sampleRate / 220);    // below A3 (catch subharmonic of A4)
 
-      // Autocorrelation
-      const halfN = Math.floor(n / 2);
-      const c = new Float32Array(halfN);
-      for (let tau = 0; tau < halfN; tau++) {
-        let s = 0;
-        const len = n - tau;
-        for (let i = start; i < len; i++) {
-          s += buf[i] * buf[i + tau];
+      // Autocorrelation over lag range only (much faster than full buffer)
+      let maxCorr = -Infinity;
+      let bestLag = lagMin;
+
+      for (let lag = lagMin; lag <= lagMax && lag < N / 2; lag++) {
+        let corr = 0;
+        // Use first half of buffer to stay within bounds
+        const len = Math.floor(N / 2);
+        for (let i = 0; i < len; i++) {
+          corr += buf[i] * buf[i + lag];
         }
-        c[tau] = s;
+        if (corr > maxCorr) {
+          maxCorr = corr;
+          bestLag = lag;
+        }
       }
 
-      // Find first dip then first peak after dip
-      let tau = 1;
-      // wait for c to decrease from start
-      while (tau < halfN - 1 && c[tau] > c[tau - 1]) tau++;
-      // now look for first peak
-      let maxVal = -Infinity, maxTau = tau;
-      while (tau < halfN - 1) {
-        if (c[tau] > maxVal) { maxVal = c[tau]; maxTau = tau; }
-        if (c[tau] > c[tau + 1]) break; // passed the peak, stop at first one
-        tau++;
-      }
-
-      if (maxTau === 0 || maxVal < 0) return { freq: null, rms };
+      // Require a meaningful positive correlation
+      // Normalise against zero-lag energy
+      let energy = 0;
+      const halfN = Math.floor(N / 2);
+      for (let i = 0; i < halfN; i++) energy += buf[i] * buf[i];
+      if (energy < 1e-6) return { freq: null, rms };
+      const normCorr = maxCorr / energy;
+      if (normCorr < 0.35) return { freq: null, rms }; // weak correlation = noisy/no note
 
       // Parabolic interpolation for sub-sample accuracy
-      const prev = c[maxTau - 1] || 0;
-      const next = c[maxTau + 1] || 0;
-      const denom = prev - 2 * maxVal + next;
-      const tauInterp = denom !== 0 ? maxTau - (next - prev) / (2 * denom) : maxTau;
+      const prev = bestLag > 0 ? (() => {
+        let c = 0;
+        for (let i = 0; i < halfN; i++) c += buf[i] * buf[i + bestLag - 1];
+        return c;
+      })() : maxCorr;
+      const next = bestLag < lagMax ? (() => {
+        let c = 0;
+        for (let i = 0; i < halfN; i++) c += buf[i] * buf[i + bestLag + 1];
+        return c;
+      })() : maxCorr;
 
-      const freq = sampleRate / tauInterp;
+      const denom = prev - 2 * maxCorr + next;
+      const lagInterp = denom !== 0 ? bestLag - (next - prev) / (2 * denom) : bestLag;
 
-      // Sanity check: piano range A1 (55 Hz) to C8 (4186 Hz)
-      if (freq < 55 || freq > 4200) return { freq: null, rms };
+      let freq = sampleRate / lagInterp;
+
+      // Octave correction: autocorrelation often returns sub-harmonic (half freq / octave down)
+      // Check if doubling the frequency still has good correlation
+      const halfLag = Math.round(lagInterp / 2);
+      if (halfLag >= lagMin) {
+        let corrHalf = 0;
+        for (let i = 0; i < halfN; i++) corrHalf += buf[i] * buf[i + halfLag];
+        if (corrHalf / energy > normCorr * 0.85) {
+          freq *= 2; // prefer the higher octave (the true fundamental is more often up)
+        }
+      }
+
+      // Sanity check: keep within the range we care about (G3–C6)
+      if (freq < 185 || freq > 1100) return { freq: null, rms };
 
       return { freq, rms };
     }
@@ -834,14 +897,7 @@
     }
 
     function handleWrong(detectedMidi) {
-      state.wrongCount++;
-      state.lastNoteAt = performance.now();
-      flashTarget('wrong');
-      if (detectedMidi !== null) flashPianoKey(detectedMidi, 'wrong');
-      setFeedback('wrong', '✗ Wrong — ' + midiToLabel(detectedMidi));
-      setTimeout(() => {
-        if (state.phase === 'LISTENING') setFeedback('', '');
-      }, 800);
+      // kept for potential future use but not triggered during play
     }
 
     function endSong() {
@@ -972,8 +1028,14 @@
     }
 
     function renderMicLevel(rms) {
-      const pct = Math.min(100, rms * 500);
+      const pct = Math.min(100, rms * 600);
       document.getElementById('mic-fill').style.width = pct + '%';
+      if (rms > 0.0001) {
+        const db = Math.round(20 * Math.log10(rms));
+        document.getElementById('mic-db').textContent = db + 'dB';
+      } else {
+        document.getElementById('mic-db').textContent = '';
+      }
     }
 
     function renderDetected(midi) {
@@ -1075,8 +1137,10 @@
       }
 
       state.analyser = state.audioCtx.createAnalyser();
-      state.analyser.fftSize = 4096;
+      state.analyser.fftSize = 4096;         // gives 4096 time-domain samples
       state.analyser.smoothingTimeConstant = 0.0;
+      // On iOS, fftSize must be set before connecting — verify actual buffer size
+      // getFloatTimeDomainData fills min(fftSize, buffer.length) samples
 
       const source = state.audioCtx.createMediaStreamSource(stream);
       source.connect(state.analyser);
@@ -1098,10 +1162,6 @@
 
     function analysisLoop() {
       state.animFrame = requestAnimationFrame(analysisLoop);
-      state.frameCount++;
-
-      // Process every other frame (~30Hz analysis)
-      if (state.frameCount % 2 !== 0) return;
 
       state.analyser.getFloatTimeDomainData(state.analysisBuffer);
       const { freq, rms } = detectPitch(state.analysisBuffer, state.audioCtx.sampleRate);
@@ -1114,18 +1174,18 @@
       if (now - state.lastNoteAt < NOTE_COOLDOWN_MS) return;
 
       const targetNote = SONG[state.noteIndex];
-      if (targetNote.midi === null) return; // resting, ignore
+      if (targetNote.midi === null) return; // auto-advancing through rest
 
       if (freq === null) {
-        state.stableFrames = 0;
-        renderDetected(null);
+        // Silence — reset stability but keep last detected label visible briefly
+        if (state.stableFrames > 0) state.stableFrames = Math.max(0, state.stableFrames - 1);
         return;
       }
 
       const detectedMidi = freqToMidi(freq);
       renderDetected(detectedMidi);
 
-      // Stability filter
+      // Stability filter: must hear same note N consecutive frames
       if (detectedMidi === state.lastMidi) {
         state.stableFrames++;
       } else {
@@ -1135,6 +1195,9 @@
 
       if (state.stableFrames < STABLE_FRAMES) return;
 
+      // Only act once per stable detection event
+      if (state.stableFrames > STABLE_FRAMES) return;
+
       // Check if correct (±TOLERANCE_SEMITONES)
       const diff = Math.abs(detectedMidi - targetNote.midi);
       if (diff <= TOLERANCE_SEMITONES) {
@@ -1142,19 +1205,27 @@
         state.stableFrames = 0;
         handleCorrect();
         setTimeout(() => { if (state.phase !== 'SONG_COMPLETE') state.phase = 'LISTENING'; }, 250);
-      } else {
-        // Wrong note — throttle wrong triggers: only flag once per note stable detection
-        if (state.stableFrames === STABLE_FRAMES) {
-          state.phase = 'WRONG_NOTE';
-          handleWrong(detectedMidi);
-          setTimeout(() => { if (state.phase !== 'SONG_COMPLETE') state.phase = 'LISTENING'; }, 450);
-        }
       }
+      // No wrong-note penalty — just wait for the right note.
+      // Wrong flashes are confusing during piano attack transients.
     }
 
     /* ═══════════════════════════════════════════════════════════════════════
        SECTION 8 — EVENT LISTENERS & BOOT
     ═══════════════════════════════════════════════════════════════════════ */
+
+    // Sensitivity slider → controls silence threshold dynamically
+    // Slider 1–10: higher = more sensitive (lower threshold)
+    // Range: threshold 0.020 (least sensitive=1) down to 0.002 (most sensitive=10)
+    let silenceThreshold = SILENCE_THRESHOLD;
+    const slider = document.getElementById('sens-slider');
+    const sensVal = document.getElementById('sens-value');
+    function updateSensitivity(v) {
+      silenceThreshold = 0.022 - (v - 1) * 0.002;
+      sensVal.textContent = v;
+    }
+    updateSensitivity(parseInt(slider.value));
+    slider.addEventListener('input', () => updateSensitivity(parseInt(slider.value)));
 
     document.getElementById('start-btn').addEventListener('click', initAudio);
 
