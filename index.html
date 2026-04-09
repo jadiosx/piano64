@@ -1,0 +1,1179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0a1628">
+  <title>Piano64 — Dire, Dire Docks</title>
+  <style>
+    /* ─── CSS Custom Properties ─────────────────────────────────────────── */
+    :root {
+      --bg-deep:       #0a1628;
+      --bg-mid:        #0d2845;
+      --bg-surface:    #1a4a7a;
+      --accent-teal:   #00d4aa;
+      --accent-glow:   #00ffcc;
+      --wrong-red:     #ff4444;
+      --correct-green: #44ff88;
+      --text-primary:  #e8f4ff;
+      --text-dim:      #3d6080;
+      --text-past:     #2a4a66;
+      --piano-white:   #cce8f4;
+      --piano-black:   #0f1e30;
+      --piano-target:  #00ffcc;
+      --piano-correct: #44ff88;
+      --piano-wrong:   #ff4444;
+      --strip-note-w:  52px;
+    }
+
+    /* ─── Reset + Base ──────────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg-deep);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', sans-serif;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+    }
+
+    /* ─── Animated Bubble Background ───────────────────────────────────── */
+    body::before, body::after {
+      content: '';
+      position: fixed;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(0,255,204,0.06) 0%, transparent 70%);
+      animation: bubbleFloat linear infinite;
+      pointer-events: none;
+    }
+    body::before {
+      width: 80px; height: 80px;
+      left: 15%; bottom: -100px;
+      animation-duration: 12s;
+      animation-delay: -3s;
+    }
+    body::after {
+      width: 50px; height: 50px;
+      left: 70%; bottom: -80px;
+      animation-duration: 9s;
+      animation-delay: -7s;
+    }
+
+    @keyframes bubbleFloat {
+      0%   { transform: translateY(0) scale(1);   opacity: 0; }
+      10%  { opacity: 1; }
+      90%  { opacity: 0.4; }
+      100% { transform: translateY(-110vh) scale(1.3); opacity: 0; }
+    }
+
+    /* ─── Screen visibility ─────────────────────────────────────────────── */
+    .screen { display: none; width: 100%; height: 100%; }
+    .screen.active { display: flex; flex-direction: column; }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       INTRO SCREEN
+    ═══════════════════════════════════════════════════════════════════════ */
+    #intro {
+      align-items: center;
+      justify-content: center;
+      padding: 32px 24px;
+      padding-top: max(32px, env(safe-area-inset-top));
+      gap: 20px;
+      min-height: 100dvh;
+    }
+
+    .wave-decoration {
+      width: 100%;
+      max-width: 320px;
+      height: 40px;
+      position: relative;
+      overflow: hidden;
+    }
+    .wave-decoration svg { width: 100%; height: 100%; }
+
+    .intro-title {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-align: center;
+      color: var(--accent-glow);
+      text-shadow: 0 0 20px rgba(0,255,204,0.5), 0 0 40px rgba(0,255,204,0.2);
+    }
+
+    .intro-subtitle {
+      font-size: 14px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      text-align: center;
+    }
+
+    .intro-description {
+      text-align: center;
+      font-size: 16px;
+      line-height: 1.6;
+      color: var(--text-primary);
+      max-width: 300px;
+      opacity: 0.85;
+    }
+
+    .intro-description strong {
+      color: var(--accent-glow);
+    }
+
+    .start-btn {
+      background: linear-gradient(135deg, #00d4aa, #0097cc);
+      color: #001a2e;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      border: none;
+      border-radius: 50px;
+      padding: 16px 48px;
+      cursor: pointer;
+      box-shadow: 0 0 30px rgba(0,255,204,0.35), 0 4px 20px rgba(0,0,0,0.4);
+      transition: transform 0.1s ease, box-shadow 0.1s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .start-btn:active {
+      transform: scale(0.96);
+      box-shadow: 0 0 16px rgba(0,255,204,0.2), 0 2px 10px rgba(0,0,0,0.4);
+    }
+
+    #mic-error {
+      display: none;
+      background: rgba(255,68,68,0.15);
+      border: 1px solid rgba(255,68,68,0.4);
+      border-radius: 12px;
+      padding: 14px 18px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: #ffaaaa;
+      text-align: center;
+      max-width: 300px;
+    }
+    #mic-error.visible { display: block; }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       GAME SCREEN
+    ═══════════════════════════════════════════════════════════════════════ */
+    #game {
+      flex-direction: column;
+      min-height: 100dvh;
+      padding-top: max(0px, env(safe-area-inset-top));
+      padding-bottom: max(8px, env(safe-area-inset-bottom));
+    }
+
+    /* Header */
+    .game-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px 8px;
+      border-bottom: 1px solid rgba(0,255,204,0.1);
+      flex-shrink: 0;
+    }
+
+    .game-title {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent-teal);
+    }
+
+    .score-display {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-dim);
+    }
+    .score-display .score-correct { color: var(--correct-green); }
+    .score-display .score-wrong   { color: var(--wrong-red); }
+
+    /* Note Scroll Strip */
+    .strip-wrapper {
+      flex-shrink: 0;
+      overflow: hidden;
+      height: 68px;
+      background: rgba(0,0,0,0.25);
+      border-bottom: 1px solid rgba(0,255,204,0.08);
+      position: relative;
+    }
+
+    .strip-wrapper::before,
+    .strip-wrapper::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 40px;
+      z-index: 2;
+      pointer-events: none;
+    }
+    .strip-wrapper::before {
+      left: 0;
+      background: linear-gradient(to right, var(--bg-deep), transparent);
+    }
+    .strip-wrapper::after {
+      right: 0;
+      background: linear-gradient(to left, var(--bg-deep), transparent);
+    }
+
+    .strip-track {
+      display: flex;
+      align-items: center;
+      height: 100%;
+      padding: 0 calc(50% - var(--strip-note-w) / 2);
+      will-change: transform;
+      transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .strip-note {
+      flex-shrink: 0;
+      width: var(--strip-note-w);
+      height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--text-past);
+      background: transparent;
+      transition: all 0.25s ease;
+      position: relative;
+    }
+
+    .strip-note.upcoming {
+      color: rgba(232,244,255,0.5);
+      font-size: 13px;
+    }
+
+    .strip-note.current {
+      color: var(--accent-glow);
+      font-size: 15px;
+      font-weight: 700;
+      background: rgba(0,255,204,0.1);
+      border: 1px solid rgba(0,255,204,0.3);
+      box-shadow: 0 0 16px rgba(0,255,204,0.2);
+      animation: glowPulse 2s ease-in-out infinite;
+    }
+
+    .strip-note.rest-note { font-size: 18px; }
+
+    @keyframes glowPulse {
+      0%, 100% { box-shadow: 0 0 16px rgba(0,255,204,0.2); }
+      50%       { box-shadow: 0 0 28px rgba(0,255,204,0.45); }
+    }
+
+    /* Target Note Card */
+    .target-card {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 12px 16px;
+      gap: 4px;
+      min-height: 0;
+    }
+
+    .target-label {
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+    }
+
+    .target-note-name {
+      font-size: clamp(64px, 18vw, 96px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1;
+      color: var(--accent-glow);
+      text-shadow: 0 0 30px rgba(0,255,204,0.5), 0 0 60px rgba(0,255,204,0.2);
+      animation: glowPulse 2s ease-in-out infinite;
+      transition: color 0.15s ease;
+    }
+
+    .target-note-name.flash-correct {
+      animation: correctFlash 0.25s ease-out forwards;
+    }
+    .target-note-name.flash-wrong {
+      animation: wrongShake 0.4s ease-in-out;
+    }
+
+    @keyframes correctFlash {
+      0%   { color: var(--accent-glow); text-shadow: 0 0 30px rgba(0,255,204,0.5); }
+      30%  { color: var(--correct-green); text-shadow: 0 0 60px rgba(68,255,136,0.9), 0 0 100px rgba(68,255,136,0.5); transform: scale(1.08); }
+      100% { color: var(--accent-glow); text-shadow: 0 0 30px rgba(0,255,204,0.5); transform: scale(1); }
+    }
+
+    @keyframes wrongShake {
+      0%   { transform: translateX(0);    color: var(--accent-glow); }
+      15%  { transform: translateX(-8px); color: var(--wrong-red); text-shadow: 0 0 20px rgba(255,68,68,0.7); }
+      30%  { transform: translateX(8px);  color: var(--wrong-red); }
+      45%  { transform: translateX(-5px); }
+      60%  { transform: translateX(5px);  }
+      75%  { transform: translateX(-2px); }
+      100% { transform: translateX(0);    color: var(--accent-glow); }
+    }
+
+    .target-hint {
+      font-size: 13px;
+      color: var(--text-dim);
+      letter-spacing: 0.06em;
+    }
+
+    /* Piano Keyboard */
+    .keyboard-section {
+      flex-shrink: 0;
+      padding: 0 10px 4px;
+      display: flex;
+      justify-content: center;
+    }
+
+    #piano-keyboard {
+      position: relative;
+      display: flex;
+      height: 120px;
+      border-radius: 0 0 8px 8px;
+      overflow: visible;
+    }
+
+    .piano-key {
+      position: relative;
+      border-radius: 0 0 6px 6px;
+      cursor: pointer;
+      transition: background 0.12s ease, box-shadow 0.12s ease;
+      will-change: background, box-shadow;
+    }
+
+    .piano-key.white {
+      background: var(--piano-white);
+      width: 26px;
+      height: 120px;
+      border: 1px solid rgba(0,0,0,0.3);
+      border-top: none;
+      z-index: 1;
+      margin: 0 1px;
+    }
+
+    .piano-key.black {
+      background: var(--piano-black);
+      width: 16px;
+      height: 76px;
+      position: absolute;
+      z-index: 2;
+      border: 1px solid rgba(0,0,0,0.6);
+      border-top: none;
+      border-radius: 0 0 4px 4px;
+      box-shadow: 2px 4px 8px rgba(0,0,0,0.5);
+    }
+
+    .piano-key.white.target {
+      background: var(--piano-target);
+      box-shadow: 0 0 16px var(--piano-target), 0 0 32px rgba(0,255,204,0.4), inset 0 -4px 8px rgba(0,0,0,0.15);
+    }
+    .piano-key.black.target {
+      background: #00cc99;
+      box-shadow: 0 0 14px var(--piano-target), 0 0 28px rgba(0,255,204,0.4);
+    }
+
+    .piano-key.white.flash-correct { background: var(--piano-correct); box-shadow: 0 0 20px var(--piano-correct); }
+    .piano-key.black.flash-correct { background: #22cc66; box-shadow: 0 0 16px var(--piano-correct); }
+    .piano-key.white.flash-wrong   { background: var(--piano-wrong);   box-shadow: 0 0 20px var(--piano-wrong); }
+    .piano-key.black.flash-wrong   { background: #cc2222; box-shadow: 0 0 16px var(--piano-wrong); }
+
+    /* Mic Level + Status Bar */
+    .bottom-bar {
+      flex-shrink: 0;
+      padding: 6px 16px 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .mic-level-container {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .mic-icon {
+      font-size: 13px;
+      color: var(--text-dim);
+      flex-shrink: 0;
+    }
+
+    .mic-level-bar {
+      flex: 1;
+      height: 4px;
+      background: rgba(255,255,255,0.08);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .mic-level-fill {
+      height: 100%;
+      background: linear-gradient(to right, var(--accent-teal), var(--accent-glow));
+      border-radius: 2px;
+      width: 0%;
+      transition: width 0.05s ease;
+      will-change: width;
+    }
+
+    .status-line {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      min-height: 18px;
+    }
+
+    #detected-note {
+      color: var(--text-dim);
+      letter-spacing: 0.04em;
+    }
+
+    #feedback-text {
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: transparent;
+      transition: color 0.2s ease;
+    }
+    #feedback-text.correct { color: var(--correct-green); }
+    #feedback-text.wrong   { color: var(--wrong-red); }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       COMPLETE SCREEN
+    ═══════════════════════════════════════════════════════════════════════ */
+    #complete {
+      align-items: center;
+      justify-content: center;
+      padding: 32px 24px;
+      gap: 24px;
+      min-height: 100dvh;
+    }
+
+    .complete-title {
+      font-size: 32px;
+      font-weight: 700;
+      color: var(--accent-glow);
+      text-shadow: 0 0 24px rgba(0,255,204,0.6);
+      text-align: center;
+    }
+
+    .complete-subtitle {
+      font-size: 15px;
+      color: var(--text-dim);
+      text-align: center;
+      letter-spacing: 0.06em;
+    }
+
+    .score-card {
+      background: rgba(0,255,204,0.06);
+      border: 1px solid rgba(0,255,204,0.2);
+      border-radius: 16px;
+      padding: 24px 40px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      max-width: 280px;
+    }
+
+    .score-accuracy {
+      font-size: 52px;
+      font-weight: 700;
+      color: var(--accent-glow);
+      line-height: 1;
+    }
+
+    .score-accuracy-label {
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+    }
+
+    .score-divider {
+      width: 60%;
+      height: 1px;
+      background: rgba(0,255,204,0.15);
+    }
+
+    .score-detail {
+      font-size: 15px;
+      color: var(--text-primary);
+      display: flex;
+      justify-content: space-between;
+      width: 100%;
+    }
+    .score-detail span:last-child { color: var(--text-dim); }
+
+    .play-again-btn {
+      background: linear-gradient(135deg, #00d4aa, #0097cc);
+      color: #001a2e;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      border: none;
+      border-radius: 50px;
+      padding: 15px 44px;
+      cursor: pointer;
+      box-shadow: 0 0 28px rgba(0,255,204,0.3);
+      transition: transform 0.1s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .play-again-btn:active { transform: scale(0.96); }
+  </style>
+</head>
+<body>
+
+  <!-- ═══ INTRO SCREEN ══════════════════════════════════════════════════ -->
+  <section id="intro" class="screen active">
+    <div class="wave-decoration">
+      <svg viewBox="0 0 320 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M0 20 Q40 5 80 20 Q120 35 160 20 Q200 5 240 20 Q280 35 320 20" stroke="rgba(0,255,204,0.3)" stroke-width="2" fill="none"/>
+        <path d="M0 28 Q40 13 80 28 Q120 43 160 28 Q200 13 240 28 Q280 43 320 28" stroke="rgba(0,212,170,0.2)" stroke-width="1.5" fill="none"/>
+      </svg>
+    </div>
+
+    <p class="intro-title">DIRE, DIRE DOCKS</p>
+    <p class="intro-subtitle">Piano Play-Along</p>
+
+    <p class="intro-description">
+      Place your iPhone <strong>near your Roland FP-10</strong> and follow along — the app will listen through the microphone and guide you note by note.
+    </p>
+
+    <button class="start-btn" id="start-btn">START PLAYING</button>
+
+    <div id="mic-error" role="alert">
+      Microphone access denied.<br>
+      Go to <strong>Settings → Safari → Microphone</strong> and allow access, then reload.
+    </div>
+
+    <div class="wave-decoration" style="transform: scaleX(-1) rotate(180deg);">
+      <svg viewBox="0 0 320 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M0 20 Q40 5 80 20 Q120 35 160 20 Q200 5 240 20 Q280 35 320 20" stroke="rgba(0,255,204,0.2)" stroke-width="2" fill="none"/>
+      </svg>
+    </div>
+  </section>
+
+  <!-- ═══ GAME SCREEN ═══════════════════════════════════════════════════ -->
+  <section id="game" class="screen">
+    <header class="game-header">
+      <span class="game-title">Dire, Dire Docks</span>
+      <span class="score-display">
+        <span class="score-correct" id="hdr-correct">0</span>
+        <span style="color:var(--text-dim)"> / </span>
+        <span id="hdr-total">0</span>
+        &nbsp;·&nbsp;
+        <span class="score-wrong" id="hdr-wrong">0✗</span>
+      </span>
+    </header>
+
+    <div class="strip-wrapper">
+      <div class="strip-track" id="strip-track"></div>
+    </div>
+
+    <div class="target-card">
+      <span class="target-label" id="target-label">NEXT NOTE</span>
+      <div class="target-note-name" id="target-note-name">—</div>
+      <span class="target-hint" id="target-hint">♪ play this note ♪</span>
+    </div>
+
+    <div class="keyboard-section">
+      <div id="piano-keyboard"></div>
+    </div>
+
+    <div class="bottom-bar">
+      <div class="mic-level-container">
+        <span class="mic-icon">🎙</span>
+        <div class="mic-level-bar">
+          <div class="mic-level-fill" id="mic-fill"></div>
+        </div>
+      </div>
+      <div class="status-line">
+        <span id="detected-note">Listening…</span>
+        <span id="feedback-text"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ COMPLETE SCREEN ════════════════════════════════════════════════ -->
+  <section id="complete" class="screen">
+    <div class="wave-decoration">
+      <svg viewBox="0 0 320 40" fill="none">
+        <path d="M0 20 Q40 5 80 20 Q120 35 160 20 Q200 5 240 20 Q280 35 320 20" stroke="rgba(0,255,204,0.3)" stroke-width="2" fill="none"/>
+      </svg>
+    </div>
+
+    <p class="complete-title">Well Done!</p>
+    <p class="complete-subtitle">You completed the melody</p>
+
+    <div class="score-card">
+      <div class="score-accuracy" id="final-accuracy">0%</div>
+      <div class="score-accuracy-label">Accuracy</div>
+      <div class="score-divider"></div>
+      <div class="score-detail"><span>Correct</span><span id="final-correct">0</span></div>
+      <div class="score-detail"><span>Wrong</span><span id="final-wrong">0</span></div>
+    </div>
+
+    <button class="play-again-btn" id="play-again-btn">PLAY AGAIN</button>
+
+    <div class="wave-decoration" style="opacity:0.5;">
+      <svg viewBox="0 0 320 40" fill="none">
+        <path d="M0 20 Q40 5 80 20 Q120 35 160 20 Q200 5 240 20 Q280 35 320 20" stroke="rgba(0,255,204,0.2)" stroke-width="1.5" fill="none"/>
+      </svg>
+    </div>
+  </section>
+
+  <script>
+    'use strict';
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       SECTION 1 — CONSTANTS & SONG DATA
+    ═══════════════════════════════════════════════════════════════════════ */
+
+    const BPM = 133;
+    const BEAT_MS = 60000 / BPM;          // ~451 ms per quarter note
+    const SILENCE_THRESHOLD = 0.012;
+    const STABLE_FRAMES = 3;              // frames a note must be held
+    const NOTE_COOLDOWN_MS = 420;         // ms before accepting another note
+    const ANALYSIS_BUFFER = 2048;
+    const TOLERANCE_SEMITONES = 1;        // ±1 semitone accepted
+
+    // Helper: convert MIDI note number → frequency (A4=440)
+    function midiToFreq(m) {
+      return 440 * Math.pow(2, (m - 69) / 12);
+    }
+
+    // Note name lookup
+    const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+    function midiToLabel(m) {
+      if (m === null) return 'rest';
+      const oct = Math.floor(m / 12) - 1;
+      return NOTE_NAMES[m % 12] + oct;
+    }
+
+    // Build a note object from MIDI number and beat duration
+    function n(midi, beats) {
+      return { midi, beats, label: midiToLabel(midi), freq: midi ? midiToFreq(midi) : null };
+    }
+    function rest(beats) { return { midi: null, beats, label: '—', freq: null }; }
+
+    // ── Dire, Dire Docks — 16-bar melody loop ──────────────────────────
+    // Phrase A (bars 1–4)
+    // Phrase B (bars 5–8)
+    // Phrase C (bars 9–12)
+    // Phrase D (bars 13–16)
+    // MIDI: G4=67 A4=69 B4=71 C5=72 D5=74 E5=76 F5=77 G5=79 A5=81 B5=83 D4=62 F4=65
+    const SONG = [
+      // Phrase A — bar 1
+      n(67,1), n(74,1), n(79,1), n(81,1),
+      // bar 2
+      n(83,2), n(74,2),
+      // bar 3
+      n(79,1), n(77,1), n(76,1), n(74,1),
+      // bar 4
+      n(72,2), rest(2),
+      // Phrase B — bar 5
+      n(67,1), n(67,1), n(69,1), n(71,1),
+      // bar 6
+      n(72,2), n(71,1), n(69,1),
+      // bar 7
+      n(67,2), n(62,2),
+      // bar 8
+      n(67,4),
+      // Phrase C — bar 9
+      n(74,1), n(76,1), n(77,1), n(79,1),
+      // bar 10
+      n(81,2), n(79,1), n(77,1),
+      // bar 11
+      n(76,1), n(74,1), n(72,1), n(71,1),
+      // bar 12
+      n(69,2), rest(2),
+      // Phrase D — bar 13
+      n(65,1), n(69,1), n(72,1), n(74,1),
+      // bar 14
+      n(76,2), n(74,1), n(72,1),
+      // bar 15
+      n(71,1), n(72,1), n(74,1), n(67,1),
+      // bar 16
+      n(67,4),
+    ];
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       SECTION 2 — PITCH DETECTION (Autocorrelation)
+    ═══════════════════════════════════════════════════════════════════════ */
+
+    function detectPitch(buf, sampleRate) {
+      const n = buf.length;
+
+      // RMS — bail if too quiet
+      let sum = 0;
+      for (let i = 0; i < n; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / n);
+      if (rms < SILENCE_THRESHOLD) return { freq: null, rms };
+
+      // Find first positive zero crossing to avoid octave errors
+      let start = 0;
+      while (start < n && buf[start] > 0) start++;
+      while (start < n && buf[start] <= 0) start++;
+
+      // Autocorrelation
+      const halfN = Math.floor(n / 2);
+      const c = new Float32Array(halfN);
+      for (let tau = 0; tau < halfN; tau++) {
+        let s = 0;
+        const len = n - tau;
+        for (let i = start; i < len; i++) {
+          s += buf[i] * buf[i + tau];
+        }
+        c[tau] = s;
+      }
+
+      // Find first dip then first peak after dip
+      let tau = 1;
+      // wait for c to decrease from start
+      while (tau < halfN - 1 && c[tau] > c[tau - 1]) tau++;
+      // now look for first peak
+      let maxVal = -Infinity, maxTau = tau;
+      while (tau < halfN - 1) {
+        if (c[tau] > maxVal) { maxVal = c[tau]; maxTau = tau; }
+        if (c[tau] > c[tau + 1]) break; // passed the peak, stop at first one
+        tau++;
+      }
+
+      if (maxTau === 0 || maxVal < 0) return { freq: null, rms };
+
+      // Parabolic interpolation for sub-sample accuracy
+      const prev = c[maxTau - 1] || 0;
+      const next = c[maxTau + 1] || 0;
+      const denom = prev - 2 * maxVal + next;
+      const tauInterp = denom !== 0 ? maxTau - (next - prev) / (2 * denom) : maxTau;
+
+      const freq = sampleRate / tauInterp;
+
+      // Sanity check: piano range A1 (55 Hz) to C8 (4186 Hz)
+      if (freq < 55 || freq > 4200) return { freq: null, rms };
+
+      return { freq, rms };
+    }
+
+    // Convert detected frequency to nearest MIDI note
+    function freqToMidi(freq) {
+      return Math.round(12 * Math.log2(freq / 440) + 69);
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       SECTION 3 — APP STATE
+    ═══════════════════════════════════════════════════════════════════════ */
+
+    const state = {
+      phase: 'INTRO',       // INTRO | LISTENING | SONG_COMPLETE
+      noteIndex: 0,
+      correctCount: 0,
+      wrongCount: 0,
+      stableFrames: 0,
+      lastMidi: null,
+      lastNoteAt: 0,
+      audioCtx: null,
+      analyser: null,
+      animFrame: null,
+      analysisBuffer: null,
+      frameCount: 0,
+    };
+
+    function resetSong() {
+      state.noteIndex = 0;
+      state.correctCount = 0;
+      state.wrongCount = 0;
+      state.stableFrames = 0;
+      state.lastMidi = null;
+      state.lastNoteAt = 0;
+      renderAll();
+      showScreen('game');
+    }
+
+    function advanceNote() {
+      state.noteIndex++;
+      if (state.noteIndex >= SONG.length) {
+        endSong();
+        return;
+      }
+      state.stableFrames = 0;
+      state.lastMidi = null;
+      const note = SONG[state.noteIndex];
+      if (note.midi === null) {
+        // It's a rest — auto-advance after the rest duration
+        renderAll();
+        setTimeout(advanceNote, note.beats * BEAT_MS);
+      } else {
+        renderAll();
+      }
+    }
+
+    function handleCorrect() {
+      state.correctCount++;
+      state.lastNoteAt = performance.now();
+      flashTarget('correct');
+      flashPianoKey(SONG[state.noteIndex].midi, 'correct');
+      setFeedback('correct', '✓ Correct');
+      setTimeout(advanceNote, 200);
+    }
+
+    function handleWrong(detectedMidi) {
+      state.wrongCount++;
+      state.lastNoteAt = performance.now();
+      flashTarget('wrong');
+      if (detectedMidi !== null) flashPianoKey(detectedMidi, 'wrong');
+      setFeedback('wrong', '✗ Wrong — ' + midiToLabel(detectedMidi));
+      setTimeout(() => {
+        if (state.phase === 'LISTENING') setFeedback('', '');
+      }, 800);
+    }
+
+    function endSong() {
+      state.phase = 'SONG_COMPLETE';
+      const total = state.correctCount + state.wrongCount;
+      const pct = total > 0 ? Math.round(state.correctCount / total * 100) : 100;
+      document.getElementById('final-accuracy').textContent = pct + '%';
+      document.getElementById('final-correct').textContent = state.correctCount;
+      document.getElementById('final-wrong').textContent = state.wrongCount;
+      showScreen('complete');
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       SECTION 4 — UI RENDERERS
+    ═══════════════════════════════════════════════════════════════════════ */
+
+    function showScreen(id) {
+      document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+      document.getElementById(id).classList.add('active');
+    }
+
+    function renderAll() {
+      renderHeader();
+      renderTargetNote();
+      renderScrollStrip();
+      renderPianoHighlight();
+    }
+
+    function renderHeader() {
+      const total = state.correctCount + state.wrongCount;
+      document.getElementById('hdr-correct').textContent = state.correctCount;
+      document.getElementById('hdr-total').textContent = total;
+      document.getElementById('hdr-wrong').textContent = state.wrongCount + '✗';
+    }
+
+    function renderTargetNote() {
+      const note = SONG[state.noteIndex];
+      const nameEl = document.getElementById('target-note-name');
+      const hintEl = document.getElementById('target-hint');
+      const labelEl = document.getElementById('target-label');
+      if (note.midi === null) {
+        nameEl.textContent = '~';
+        hintEl.textContent = 'rest…';
+        labelEl.textContent = 'REST';
+      } else {
+        // Split note name into letter + octave for display
+        const match = note.label.match(/^([A-G]#?)(\d)$/);
+        if (match) {
+          nameEl.textContent = match[1] + ' ' + match[2];
+        } else {
+          nameEl.textContent = note.label;
+        }
+        hintEl.textContent = '♪ play this note ♪';
+        labelEl.textContent = 'NEXT NOTE';
+      }
+    }
+
+    function renderScrollStrip() {
+      const track = document.getElementById('strip-track');
+      // Build spans only once, then update classes
+      if (track.children.length !== SONG.length) {
+        track.innerHTML = '';
+        SONG.forEach((note, i) => {
+          const span = document.createElement('span');
+          span.className = 'strip-note';
+          if (note.midi === null) span.classList.add('rest-note');
+          span.dataset.idx = i;
+          span.textContent = note.midi === null ? '~' : note.label;
+          track.appendChild(span);
+        });
+      }
+
+      // Update classes
+      const idx = state.noteIndex;
+      Array.from(track.children).forEach((el, i) => {
+        el.classList.remove('current', 'upcoming');
+        if (i === idx) el.classList.add('current');
+        else if (i > idx && i <= idx + 4) el.classList.add('upcoming');
+      });
+
+      // Slide track so current note is centered
+      const noteW = 52; // --strip-note-w
+      const offset = -(idx * noteW);
+      track.style.transform = `translateX(${offset}px)`;
+    }
+
+    function renderPianoHighlight(flashMidi, flashType) {
+      document.querySelectorAll('.piano-key').forEach(k => {
+        k.classList.remove('target', 'flash-correct', 'flash-wrong');
+      });
+      const targetNote = SONG[state.noteIndex];
+      if (targetNote.midi !== null) {
+        const targetKey = document.querySelector(`[data-midi="${targetNote.midi}"]`);
+        if (targetKey) targetKey.classList.add('target');
+      }
+      if (flashMidi !== undefined && flashType) {
+        const flashKey = document.querySelector(`[data-midi="${flashMidi}"]`);
+        if (flashKey) flashKey.classList.add('flash-' + flashType);
+      }
+    }
+
+    function flashTarget(type) {
+      const el = document.getElementById('target-note-name');
+      el.classList.remove('flash-correct', 'flash-wrong');
+      // Force reflow to restart animation
+      void el.offsetWidth;
+      el.classList.add('flash-' + type);
+      el.addEventListener('animationend', () => el.classList.remove('flash-' + type), { once: true });
+    }
+
+    function flashPianoKey(midi, type) {
+      const key = document.querySelector(`[data-midi="${midi}"]`);
+      if (!key) return;
+      key.classList.remove('flash-correct', 'flash-wrong', 'target');
+      void key.offsetWidth;
+      key.classList.add('flash-' + type);
+      setTimeout(() => {
+        key.classList.remove('flash-' + type);
+        renderPianoHighlight();
+      }, type === 'correct' ? 250 : 450);
+    }
+
+    function setFeedback(type, text) {
+      const el = document.getElementById('feedback-text');
+      el.className = '';
+      el.textContent = text;
+      if (type) el.classList.add(type);
+    }
+
+    function renderMicLevel(rms) {
+      const pct = Math.min(100, rms * 500);
+      document.getElementById('mic-fill').style.width = pct + '%';
+    }
+
+    function renderDetected(midi) {
+      const el = document.getElementById('detected-note');
+      el.textContent = midi !== null ? 'Heard: ' + midiToLabel(midi) : 'Listening…';
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       SECTION 5 — PIANO KEYBOARD BUILDER
+    ═══════════════════════════════════════════════════════════════════════ */
+
+    function buildPianoKeyboard() {
+      const keyboard = document.getElementById('piano-keyboard');
+      // Range: C4 (midi 60) to B5 (midi 83) — 2 octaves
+      const START_MIDI = 60;
+      const END_MIDI   = 83;
+
+      // Which semitones in an octave are black keys
+      const BLACK = new Set([1, 3, 6, 8, 10]); // C#, D#, F#, G#, A#
+
+      const whiteKeys = [];
+      const blackKeys = [];
+
+      for (let m = START_MIDI; m <= END_MIDI; m++) {
+        const semitone = m % 12;
+        const div = document.createElement('div');
+        div.className = 'piano-key ' + (BLACK.has(semitone) ? 'black' : 'white');
+        div.dataset.midi = m;
+        if (BLACK.has(semitone)) {
+          blackKeys.push({ div, midi: m, semitone });
+        } else {
+          whiteKeys.push({ div, midi: m, semitone });
+        }
+      }
+
+      // Append white keys first (they're the flex row)
+      whiteKeys.forEach(({ div }) => keyboard.appendChild(div));
+
+      // Position black keys absolutely
+      // White key width is 26px + 2px margin = 28px per slot
+      // Black keys sit between white keys based on their pattern
+      const WHITE_SLOT = 28; // px per white key slot
+      const BLACK_W = 16;
+
+      // Map: for each octave, the x-offset of each black key relative to octave start (in white key units)
+      // Pattern within octave: C C# D D# E F F# G G# A A# B
+      // White: C D E F G A B → indices 0..6
+      // Black C# sits between C(0) and D(1): at 0.5 * WHITE_SLOT - BLACK_W/2 + offset
+      // Offsets (center of black key in terms of white slot count from octave start):
+      //   C# → after C  = 0.65
+      //   D# → after D  = 1.65
+      //   F# → after F  = 3.65
+      //   G# → after G  = 4.65
+      //   A# → after A  = 5.65
+      const BLACK_OFFSETS = { 1: 0.65, 3: 1.65, 6: 3.65, 8: 4.65, 10: 5.65 };
+      const WHITES_PER_OCTAVE = 7;
+
+      // Count white keys before each black key
+      blackKeys.forEach(({ div, midi }) => {
+        const octave = Math.floor(midi / 12); // absolute octave
+        const startOctave = Math.floor(START_MIDI / 12);
+        const relOctave = octave - startOctave;
+        const semitone = midi % 12;
+        const offset = BLACK_OFFSETS[semitone];
+        const x = (relOctave * WHITES_PER_OCTAVE + offset) * WHITE_SLOT - BLACK_W / 2;
+        div.style.left = x + 'px';
+        keyboard.appendChild(div);
+      });
+
+      // Set keyboard width based on white key count
+      keyboard.style.width = (whiteKeys.length * WHITE_SLOT - 2) + 'px';
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       SECTION 6 — AUDIO PIPELINE
+    ═══════════════════════════════════════════════════════════════════════ */
+
+    async function initAudio() {
+      document.getElementById('mic-error').classList.remove('visible');
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+          video: false,
+        });
+      } catch (e) {
+        document.getElementById('mic-error').classList.add('visible');
+        return;
+      }
+
+      state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (state.audioCtx.state === 'suspended') {
+        await state.audioCtx.resume();
+      }
+
+      state.analyser = state.audioCtx.createAnalyser();
+      state.analyser.fftSize = 4096;
+      state.analyser.smoothingTimeConstant = 0.0;
+
+      const source = state.audioCtx.createMediaStreamSource(stream);
+      source.connect(state.analyser);
+
+      state.analysisBuffer = new Float32Array(ANALYSIS_BUFFER);
+      state.phase = 'LISTENING';
+      state.noteIndex = 0;
+      state.correctCount = 0;
+      state.wrongCount = 0;
+
+      showScreen('game');
+      renderAll();
+      requestAnimationFrame(analysisLoop);
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       SECTION 7 — ANALYSIS LOOP
+    ═══════════════════════════════════════════════════════════════════════ */
+
+    function analysisLoop() {
+      state.animFrame = requestAnimationFrame(analysisLoop);
+      state.frameCount++;
+
+      // Process every other frame (~30Hz analysis)
+      if (state.frameCount % 2 !== 0) return;
+
+      state.analyser.getFloatTimeDomainData(state.analysisBuffer);
+      const { freq, rms } = detectPitch(state.analysisBuffer, state.audioCtx.sampleRate);
+
+      renderMicLevel(rms);
+
+      if (state.phase !== 'LISTENING') return;
+
+      const now = performance.now();
+      if (now - state.lastNoteAt < NOTE_COOLDOWN_MS) return;
+
+      const targetNote = SONG[state.noteIndex];
+      if (targetNote.midi === null) return; // resting, ignore
+
+      if (freq === null) {
+        state.stableFrames = 0;
+        renderDetected(null);
+        return;
+      }
+
+      const detectedMidi = freqToMidi(freq);
+      renderDetected(detectedMidi);
+
+      // Stability filter
+      if (detectedMidi === state.lastMidi) {
+        state.stableFrames++;
+      } else {
+        state.stableFrames = 1;
+        state.lastMidi = detectedMidi;
+      }
+
+      if (state.stableFrames < STABLE_FRAMES) return;
+
+      // Check if correct (±TOLERANCE_SEMITONES)
+      const diff = Math.abs(detectedMidi - targetNote.midi);
+      if (diff <= TOLERANCE_SEMITONES) {
+        state.phase = 'CORRECT_NOTE';
+        state.stableFrames = 0;
+        handleCorrect();
+        setTimeout(() => { if (state.phase !== 'SONG_COMPLETE') state.phase = 'LISTENING'; }, 250);
+      } else {
+        // Wrong note — throttle wrong triggers: only flag once per note stable detection
+        if (state.stableFrames === STABLE_FRAMES) {
+          state.phase = 'WRONG_NOTE';
+          handleWrong(detectedMidi);
+          setTimeout(() => { if (state.phase !== 'SONG_COMPLETE') state.phase = 'LISTENING'; }, 450);
+        }
+      }
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       SECTION 8 — EVENT LISTENERS & BOOT
+    ═══════════════════════════════════════════════════════════════════════ */
+
+    document.getElementById('start-btn').addEventListener('click', initAudio);
+
+    document.getElementById('play-again-btn').addEventListener('click', () => {
+      resetSong();
+    });
+
+    // Suspend/resume AudioContext when page visibility changes (iOS requirement)
+    document.addEventListener('visibilitychange', () => {
+      if (!state.audioCtx) return;
+      if (document.hidden) {
+        state.audioCtx.suspend();
+      } else {
+        state.audioCtx.resume();
+      }
+    });
+
+    // Build keyboard on load
+    buildPianoKeyboard();
+  </script>
+</body>
+</html>
