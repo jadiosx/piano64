@@ -689,11 +689,10 @@
     ═══════════════════════════════════════════════════════════════════════ */
 
     const BPM = 133;
-    const BEAT_MS = 60000 / BPM;          // ~451 ms per quarter note
-    const SILENCE_THRESHOLD = 0.004;      // low: piano attacks can be soft
-    const STABLE_FRAMES = 4;              // frames a note must be held at ~60fps
-    const NOTE_COOLDOWN_MS = 350;         // ms before accepting another note
-    const ANALYSIS_BUFFER = 4096;         // must match analyser fftSize
+    const BEAT_MS = 60000 / BPM;
+    const NOTE_COOLDOWN_MS = 300;         // ms after accepting before listening again
+    const CONFIRM_MS = 55;               // note must be stable for this long before accepted
+    const ANALYSIS_BUFFER = 2048;         // 2048 @ 44.1kHz = ~46ms — best latency/accuracy tradeoff
     const TOLERANCE_SEMITONES = 1;        // ±1 semitone accepted
 
     // Helper: convert MIDI note number → frequency (A4=440)
@@ -757,79 +756,120 @@
     ];
 
     /* ═══════════════════════════════════════════════════════════════════════
-       SECTION 2 — PITCH DETECTION (Autocorrelation)
+       SECTION 2 — SOFTWARE AGC + YIN PITCH DETECTION
     ═══════════════════════════════════════════════════════════════════════ */
 
-    function detectPitch(buf, sampleRate) {
-      const N = buf.length;
+    // ── Software AGC ────────────────────────────────────────────────────────
+    // iOS Safari ignores autoGainControl:false — hardware AGC always runs and
+    // compresses the piano signal heavily. We compensate by tracking a slow
+    // RMS envelope and scaling the buffer to a normalised target level.
+    const AGC_TARGET   = 0.25;   // aim for this RMS after normalisation
+    const AGC_ATTACK   = 0.02;   // how fast gain rises  (catches quiet notes)
+    const AGC_RELEASE  = 0.004;  // how fast gain falls  (prevents clipping on loud notes)
+    let   agcGain      = 10.0;   // start boosted — will self-correct within ~1s
+    let   agcEnvelope  = 0.0;
 
-      // RMS — bail if too quiet
+    // Normalise buf in-place and return pre-normalisation RMS for the level meter
+    function applyAGC(buf) {
+      const N = buf.length;
       let sum = 0;
       for (let i = 0; i < N; i++) sum += buf[i] * buf[i];
       const rms = Math.sqrt(sum / N);
-      if (rms < silenceThreshold) return { freq: null, rms };
 
-      // Search range: piano notes D4 (293Hz) to B5 (988Hz) → lag range
-      // lag = sampleRate / freq → high freq = small lag, low freq = large lag
-      const lagMin = Math.floor(sampleRate / 1100);  // above B5
-      const lagMax = Math.ceil(sampleRate / 220);    // below A3 (catch subharmonic of A4)
+      // Smooth envelope follower
+      const alpha = rms > agcEnvelope ? AGC_ATTACK : AGC_RELEASE;
+      agcEnvelope = agcEnvelope + alpha * (rms - agcEnvelope);
 
-      // Autocorrelation over lag range only (much faster than full buffer)
-      let maxCorr = -Infinity;
-      let bestLag = lagMin;
+      // Compute gain needed to hit target, clamp to safe range
+      if (agcEnvelope > 0.0001) {
+        const desiredGain = AGC_TARGET / agcEnvelope;
+        agcGain = Math.max(1.0, Math.min(60.0, desiredGain));
+      }
 
-      for (let lag = lagMin; lag <= lagMax && lag < N / 2; lag++) {
-        let corr = 0;
-        // Use first half of buffer to stay within bounds
-        const len = Math.floor(N / 2);
-        for (let i = 0; i < len; i++) {
-          corr += buf[i] * buf[i + lag];
+      // Apply gain
+      for (let i = 0; i < N; i++) buf[i] *= agcGain;
+
+      return rms; // raw (pre-gain) RMS for the level meter
+    }
+
+    // ── YIN Algorithm ───────────────────────────────────────────────────────
+    // Cheveigne & Kawahara (2002). Much better than autocorrelation for piano:
+    // uses a cumulative mean normalised difference function that naturally
+    // rejects octave errors without a separate sub-harmonic check pass.
+    const YIN_THRESHOLD = 0.15;  // lower = stricter. 0.10–0.20 is the sweet spot.
+
+    function detectPitch(buf, sampleRate) {
+      const N = buf.length;
+      const half = N >> 1;
+
+      // Quick RMS gate on the post-AGC buffer — if still silent, skip YIN
+      let sum = 0;
+      for (let i = 0; i < N; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / N);
+      if (rms < 0.03) return { freq: null, rms };  // post-AGC threshold, ~6× lower than before
+
+      // Lag search range based on the notes we actually care about (F3–C6)
+      // F3=174Hz, C6=1047Hz  →  lag = sampleRate/freq
+      const lagMin = Math.floor(sampleRate / 1100);
+      const lagMax = Math.ceil(sampleRate / 165);
+      if (lagMax >= half) return { freq: null, rms };
+
+      // Step 1 & 2: Difference function d(τ) = Σ(x[i]-x[i+τ])²  over W samples
+      // We use W = half so i+τ stays within the buffer
+      const d = new Float32Array(lagMax + 2);
+      for (let tau = 1; tau <= lagMax + 1; tau++) {
+        let s = 0;
+        for (let i = 0; i < half; i++) {
+          const diff = buf[i] - buf[i + tau];
+          s += diff * diff;
         }
-        if (corr > maxCorr) {
-          maxCorr = corr;
-          bestLag = lag;
+        d[tau] = s;
+      }
+
+      // Step 3: Cumulative Mean Normalised Difference Function (CMNDF)
+      // d'(0)=1, d'(τ) = d(τ) / ((1/τ) Σ_{j=1}^{τ} d(j))
+      const cmndf = new Float32Array(lagMax + 2);
+      cmndf[0] = 1;
+      let runningSum = 0;
+      for (let tau = 1; tau <= lagMax + 1; tau++) {
+        runningSum += d[tau];
+        cmndf[tau] = runningSum > 0 ? d[tau] * tau / runningSum : 1;
+      }
+
+      // Step 4: Find first τ where cmndf dips below threshold (first minimum)
+      const threshold = (typeof yinConfig !== 'undefined') ? yinConfig.threshold : YIN_THRESHOLD;
+      let bestTau = -1;
+      for (let tau = lagMin; tau <= lagMax; tau++) {
+        if (cmndf[tau] < threshold) {
+          // Walk to the local minimum
+          while (tau + 1 <= lagMax && cmndf[tau + 1] < cmndf[tau]) tau++;
+          bestTau = tau;
+          break;
         }
       }
 
-      // Require a meaningful positive correlation
-      // Normalise against zero-lag energy
-      let energy = 0;
-      const halfN = Math.floor(N / 2);
-      for (let i = 0; i < halfN; i++) energy += buf[i] * buf[i];
-      if (energy < 1e-6) return { freq: null, rms };
-      const normCorr = maxCorr / energy;
-      if (normCorr < 0.35) return { freq: null, rms }; // weak correlation = noisy/no note
-
-      // Parabolic interpolation for sub-sample accuracy
-      const prev = bestLag > 0 ? (() => {
-        let c = 0;
-        for (let i = 0; i < halfN; i++) c += buf[i] * buf[i + bestLag - 1];
-        return c;
-      })() : maxCorr;
-      const next = bestLag < lagMax ? (() => {
-        let c = 0;
-        for (let i = 0; i < halfN; i++) c += buf[i] * buf[i + bestLag + 1];
-        return c;
-      })() : maxCorr;
-
-      const denom = prev - 2 * maxCorr + next;
-      const lagInterp = denom !== 0 ? bestLag - (next - prev) / (2 * denom) : bestLag;
-
-      let freq = sampleRate / lagInterp;
-
-      // Octave correction: autocorrelation often returns sub-harmonic (half freq / octave down)
-      // Check if doubling the frequency still has good correlation
-      const halfLag = Math.round(lagInterp / 2);
-      if (halfLag >= lagMin) {
-        let corrHalf = 0;
-        for (let i = 0; i < halfN; i++) corrHalf += buf[i] * buf[i + halfLag];
-        if (corrHalf / energy > normCorr * 0.85) {
-          freq *= 2; // prefer the higher octave (the true fundamental is more often up)
+      // Fallback: no sub-threshold dip found — take global minimum in range
+      if (bestTau === -1) {
+        let minVal = Infinity;
+        for (let tau = lagMin; tau <= lagMax; tau++) {
+          if (cmndf[tau] < minVal) { minVal = cmndf[tau]; bestTau = tau; }
         }
+        // If even the best is too noisy, reject
+        if (minVal > 0.35) return { freq: null, rms };
       }
 
-      // Sanity check: keep within the range we care about (G3–C6)
-      if (freq < 185 || freq > 1100) return { freq: null, rms };
+      // Step 5: Parabolic interpolation for sub-sample accuracy
+      let tauInterp = bestTau;
+      if (bestTau > 0 && bestTau < lagMax) {
+        const s0 = cmndf[bestTau - 1];
+        const s1 = cmndf[bestTau];
+        const s2 = cmndf[bestTau + 1];
+        const denom = s0 - 2 * s1 + s2;
+        if (denom !== 0) tauInterp = bestTau + (s0 - s2) / (2 * denom);
+      }
+
+      const freq = sampleRate / tauInterp;
+      if (freq < 165 || freq > 1100) return { freq: null, rms };
 
       return { freq, rms };
     }
@@ -848,23 +888,23 @@
       noteIndex: 0,
       correctCount: 0,
       wrongCount: 0,
-      stableFrames: 0,
-      lastMidi: null,
-      lastNoteAt: 0,
+      candidateMidi: null,  // note currently being confirmed
+      candidateSince: 0,    // timestamp when candidate first appeared
+      lastNoteAt: 0,        // timestamp of last accepted note
       audioCtx: null,
       analyser: null,
       animFrame: null,
       analysisBuffer: null,
-      frameCount: 0,
     };
 
     function resetSong() {
       state.noteIndex = 0;
       state.correctCount = 0;
       state.wrongCount = 0;
-      state.stableFrames = 0;
-      state.lastMidi = null;
+      state.candidateMidi = null;
+      state.candidateSince = 0;
       state.lastNoteAt = 0;
+      state.phase = 'LISTENING';
       renderAll();
       showScreen('game');
     }
@@ -875,11 +915,10 @@
         endSong();
         return;
       }
-      state.stableFrames = 0;
-      state.lastMidi = null;
+      state.candidateMidi = null;
+      state.candidateSince = 0;
       const note = SONG[state.noteIndex];
       if (note.midi === null) {
-        // It's a rest — auto-advance after the rest duration
         renderAll();
         setTimeout(advanceNote, note.beats * BEAT_MS);
       } else {
@@ -1137,10 +1176,8 @@
       }
 
       state.analyser = state.audioCtx.createAnalyser();
-      state.analyser.fftSize = 4096;         // gives 4096 time-domain samples
+      state.analyser.fftSize = 2048;         // 2048 @ 44.1kHz ≈ 46ms — best latency/accuracy
       state.analyser.smoothingTimeConstant = 0.0;
-      // On iOS, fftSize must be set before connecting — verify actual buffer size
-      // getFloatTimeDomainData fills min(fftSize, buffer.length) samples
 
       const source = state.audioCtx.createMediaStreamSource(stream);
       source.connect(state.analyser);
@@ -1163,10 +1200,12 @@
     function analysisLoop() {
       state.animFrame = requestAnimationFrame(analysisLoop);
 
+      // Copy raw samples then apply software AGC in-place
       state.analyser.getFloatTimeDomainData(state.analysisBuffer);
-      const { freq, rms } = detectPitch(state.analysisBuffer, state.audioCtx.sampleRate);
+      const rawRms = applyAGC(state.analysisBuffer);
 
-      renderMicLevel(rms);
+      // Show raw (pre-AGC) level so the meter reflects actual mic input
+      renderMicLevel(rawRms);
 
       if (state.phase !== 'LISTENING') return;
 
@@ -1174,56 +1213,66 @@
       if (now - state.lastNoteAt < NOTE_COOLDOWN_MS) return;
 
       const targetNote = SONG[state.noteIndex];
-      if (targetNote.midi === null) return; // auto-advancing through rest
+      if (targetNote.midi === null) return; // in a rest, auto-advancing
+
+      const { freq } = detectPitch(state.analysisBuffer, state.audioCtx.sampleRate);
 
       if (freq === null) {
-        // Silence — reset stability but keep last detected label visible briefly
-        if (state.stableFrames > 0) state.stableFrames = Math.max(0, state.stableFrames - 1);
+        // No clear pitch — reset candidate
+        state.candidateMidi = null;
+        state.candidateSince = 0;
+        renderDetected(null);
         return;
       }
 
       const detectedMidi = freqToMidi(freq);
       renderDetected(detectedMidi);
 
-      // Stability filter: must hear same note N consecutive frames
-      if (detectedMidi === state.lastMidi) {
-        state.stableFrames++;
+      // Time-based confirmation: note must be stable for CONFIRM_MS milliseconds
+      if (detectedMidi === state.candidateMidi) {
+        // Same note — check if it's been held long enough
+        if (now - state.candidateSince >= CONFIRM_MS) {
+          const diff = Math.abs(detectedMidi - targetNote.midi);
+          if (diff <= TOLERANCE_SEMITONES) {
+            state.phase = 'CORRECT_NOTE';
+            state.candidateMidi = null;
+            state.candidateSince = 0;
+            handleCorrect();
+            setTimeout(() => { if (state.phase !== 'SONG_COMPLETE') state.phase = 'LISTENING'; }, 220);
+          } else {
+            // Wrong note held long enough — reset so they can try again without
+            // locking up. Don't penalise, just clear.
+            state.candidateMidi = null;
+            state.candidateSince = 0;
+          }
+        }
       } else {
-        state.stableFrames = 1;
-        state.lastMidi = detectedMidi;
+        // New candidate — start the confirmation timer
+        state.candidateMidi = detectedMidi;
+        state.candidateSince = now;
       }
-
-      if (state.stableFrames < STABLE_FRAMES) return;
-
-      // Only act once per stable detection event
-      if (state.stableFrames > STABLE_FRAMES) return;
-
-      // Check if correct (±TOLERANCE_SEMITONES)
-      const diff = Math.abs(detectedMidi - targetNote.midi);
-      if (diff <= TOLERANCE_SEMITONES) {
-        state.phase = 'CORRECT_NOTE';
-        state.stableFrames = 0;
-        handleCorrect();
-        setTimeout(() => { if (state.phase !== 'SONG_COMPLETE') state.phase = 'LISTENING'; }, 250);
-      }
-      // No wrong-note penalty — just wait for the right note.
-      // Wrong flashes are confusing during piano attack transients.
     }
 
     /* ═══════════════════════════════════════════════════════════════════════
        SECTION 8 — EVENT LISTENERS & BOOT
     ═══════════════════════════════════════════════════════════════════════ */
 
-    // Sensitivity slider → controls silence threshold dynamically
-    // Slider 1–10: higher = more sensitive (lower threshold)
-    // Range: threshold 0.020 (least sensitive=1) down to 0.002 (most sensitive=10)
-    let silenceThreshold = SILENCE_THRESHOLD;
+    // Sensitivity slider → controls YIN threshold
+    // Higher value = more permissive detection (catches softer/noisier notes)
+    // Lower value = stricter (fewer false positives but may miss quiet attacks)
+    // Slider 1–10 maps to YIN threshold 0.08 (strict) → 0.26 (permissive)
     const slider = document.getElementById('sens-slider');
     const sensVal = document.getElementById('sens-value');
     function updateSensitivity(v) {
-      silenceThreshold = 0.022 - (v - 1) * 0.002;
+      // Map 1–10 → 0.08–0.26
+      const t = 0.08 + (v - 1) * (0.18 / 9);
+      // Patch the YIN threshold at runtime by overwriting the module-level var
+      // We use a getter trick: just store on a shared object
+      yinConfig.threshold = t;
       sensVal.textContent = v;
     }
+    // Shared config object so analysisLoop can read the live value
+    const yinConfig = { threshold: YIN_THRESHOLD };
     updateSensitivity(parseInt(slider.value));
     slider.addEventListener('input', () => updateSensitivity(parseInt(slider.value)));
 
